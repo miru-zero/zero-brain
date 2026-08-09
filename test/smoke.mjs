@@ -645,6 +645,73 @@ try {
     JSON.stringify(sTok.data).slice(0, 200));
   const sTokMiss = await client.call("zero_search", { query: "gravity zzznotfound" });
   check("tokenize คำใดคำหนึ่งไม่เจอ = ไม่คืน", !(sTokMiss.data.results ?? []).some((h) => h.id === note1.data.id));
+
+  // ---- 26. v2.10.0 loop engineering (goal/gate/should_run) ----
+  console.log("26) v2.10.0 goal object + gate + should_run");
+  // (a) สร้าง goal → โน้ต projection เกิด + should_run ผ่าน
+  const g1 = await client.call("zero_goal", {
+    title: "Smoke goal loop engineering",
+    objective: "ทดสอบ goal object ครบวงจร",
+    next_action: "สร้าง goal เสร็จแล้ว รอ todo",
+    quota: 1,
+  });
+  check("สร้าง goal สำเร็จ", g1.data.ok === true && typeof g1.data.goal?.id === "string", JSON.stringify(g1.data));
+  const goalId = g1.data.goal.id;
+  check("goal note projection เกิด", typeof g1.data.note_path === "string" &&
+    existsSync(path.join(root, g1.data.note_path)), JSON.stringify(g1.data.note_path));
+  const gnote = readFileSync(path.join(root, g1.data.note_path), "utf8");
+  check("goal note มี section ครบ", gnote.includes("## Objective") && gnote.includes("## Next Action") &&
+    gnote.includes("## User Todo") && gnote.includes("## Agent Todo") && gnote.includes("## Gates"));
+  check("เขียนโน้ต type=goal ตรงๆ ถูกห้าม", (await client.call("zero_write_note", {
+    title: "goal bypass probe", body: "x", type: "goal",
+  })).isError === true);
+  const sr0 = await client.call("zero_should_run", { goal: goalId });
+  check("should_run ผ่านตอน goal ว่าง", sr0.data.should_run === true, JSON.stringify(sr0.data.blockers));
+  // (b) user_gate todo บล็อก → done แล้วผ่าน
+  await client.call("zero_goal", { id: goalId, add_user_todo: "ป๊าอนุมัติ scope", task_class: "user_gate" });
+  const sr1 = await client.call("zero_should_run", { goal: goalId });
+  check("user_gate todo บล็อก should_run", sr1.data.should_run === false &&
+    (sr1.data.blockers ?? []).some((b) => b.includes("user_gate")), JSON.stringify(sr1.data.blockers));
+  const todoShort = g1.data.goal && (await client.call("zero_goal", { id: goalId })).data.goal.todos.find((t) => !t.done).id.slice(-4);
+  await client.call("zero_goal", { id: goalId, done_todo: todoShort });
+  const sr2 = await client.call("zero_should_run", { goal: goalId });
+  check("done todo ด้วย 4 ตัวท้ายแล้วผ่าน", sr2.data.should_run === true, JSON.stringify(sr2.data.blockers));
+  // (c) gate ask บล็อก → answer approve แล้วผ่าน
+  const gAsk = await client.call("zero_gate", { goal: goalId, action: "ask", question: "อนุมัติรันงานยาวไหม" });
+  check("gate ask คืน gate_id", typeof gAsk.data.gate_id === "string");
+  const sr3 = await client.call("zero_should_run", { goal: goalId });
+  check("pending gate บล็อก", sr3.data.should_run === false &&
+    (sr3.data.blockers ?? []).some((b) => b.includes("gate ค้างคำตอบ")), JSON.stringify(sr3.data.blockers));
+  await client.call("zero_gate", { goal: goalId, action: "answer", gate_id: gAsk.data.gate_id.slice(-4), decision: "approve", note: "smoke" });
+  const sr4 = await client.call("zero_should_run", { goal: goalId });
+  check("answer แล้วผ่าน", sr4.data.should_run === true, JSON.stringify(sr4.data.blockers));
+  // (d) fail streak 3 ติด บล็อก → override ผ่าน
+  for (let i = 0; i < 3; i++) {
+    await client.call("zero_episode", { task: `smoke fail ${i}`, method: "smoke", outcome: "fail", evidence: `fail fixture ${i}`, goal: goalId });
+  }
+  const sr5 = await client.call("zero_should_run", { goal: goalId });
+  check("fail 3 ติด บล็อก", sr5.data.should_run === false &&
+    (sr5.data.blockers ?? []).some((b) => b.includes("fail 3 ครั้งติด")), JSON.stringify(sr5.data.blockers));
+  const sr6 = await client.call("zero_should_run", { goal: goalId, override: true });
+  check("override หลังวิเคราะห์แล้วผ่าน", sr6.data.should_run === true, JSON.stringify(sr6.data.blockers));
+  const gnote2 = readFileSync(path.join(root, g1.data.note_path), "utf8");
+  check("goal note มี Evidence จาก episode ที่ผูก", gnote2.includes("smoke fail 2"));
+  // (e) quota=0 + state terminal บล็อก
+  await client.call("zero_goal", { id: goalId, quota: 0 });
+  const sr7 = await client.call("zero_should_run", { goal: goalId });
+  check("quota=0 บล็อก (compute-paused)", sr7.data.should_run === false &&
+    (sr7.data.blockers ?? []).some((b) => b.includes("quota.compute=0")), JSON.stringify(sr7.data.blockers));
+  await client.call("zero_goal", { id: goalId, quota: 1, state: "done" });
+  const sr8 = await client.call("zero_should_run", { goal: goalId });
+  check("state=done บล็อก", sr8.data.should_run === false &&
+    (sr8.data.blockers ?? []).some((b) => b.includes("done")), JSON.stringify(sr8.data.blockers));
+  const gnote3 = readFileSync(path.join(root, g1.data.note_path), "utf8");
+  check("goal done → โน้ต archive (หลุดจาก Today active)", /\nstate: archive\n/.test(gnote3), gnote3.slice(0, 300));
+  // (f) zero_goals list + should_run goal ที่ไม่มีจริง
+  const gList = await client.call("zero_goals", {});
+  check("zero_goals เห็น goal", (gList.data.goals ?? []).some((g) => g.id === goalId));
+  const srX = await client.call("zero_should_run", { goal: "20990101-000000-zzzz" });
+  check("goal ไม่มีจริง → should_run true + found:false", srX.data.should_run === true && srX.data.found === false);
 } catch (err) {
   failed++;
   console.error("FATAL:", err);
@@ -658,5 +725,5 @@ if (failed > 0) {
   console.error(`SMOKE TEST FAILED (${failed} ข้อ)`);
   process.exit(1);
 }
-console.log("SMOKE TEST PASSED (ครบ 25 ข้อ)");
+console.log("SMOKE TEST PASSED (ครบ 26 ข้อ)");
 process.exit(0);

@@ -47,6 +47,12 @@
  * write ไม่ส่ง links → auto-link เข้า hub (rel=inbox-of) บังคับกฎ "โน้ตใหม่ห้ามลอย" /
  * Today.md regen เก็บ manual sections (## Captures ไม่ถูกลบเงียบๆ) /
  * search match ด้วย note id ตรงๆ + tokenize AND fallback (ค้นหลายคำจำไม่ exact)
+ *
+ * v2.10.0 — loop engineering (adopt จาก LoopX): goal object event-sourced
+ * (.kb/goals.jsonl = truth, โน้ต 10_Notes/Goals/ = projection) รอด session /
+ * todo contract แยก Next Action/User Todo(user_gate บล็อก)/Agent Todo /
+ * zero_gate คำตอบป๊าเป็น state / zero_should_run เช็คก่อนเผา compute
+ * (paused/done/quota=0/pending gate/user_gate/fail 3 ติด) / zero_episode ผูก goal
  */
 
 import { execSync } from "node:child_process";
@@ -90,6 +96,10 @@ import {
   readLinks,
   readManifest,
   appendEpisode,
+  appendGoalEvent,
+  readGoalEvents,
+  foldGoal,
+  foldAllGoals,
   sha256,
   upgradeSeed,
   upsertManifest,
@@ -97,6 +107,9 @@ import {
   writeAliases,
   writeHealth,
   type EpisodeRecord,
+  type GoalEvent,
+  type GoalLifecycle,
+  type GoalView,
   type HealthReport,
   type ManifestRecord,
 } from "./kernel.js";
@@ -458,6 +471,8 @@ function writeNoteInner(args: Record<string, unknown>): unknown {
   if (!type || !(NOTE_TYPES as readonly string[]).includes(type)) {
     throw new Error(`type ต้องเป็น ${NOTE_TYPES.join("|")}`);
   }
+  // โน้ต goal เป็น projection ของ .kb/goals.jsonl — สร้าง/แก้ผ่าน zero_goal เท่านั้น ห้ามเขียนตรง (จะหลุด sync)
+  if (type === "goal") throw new Error("type=goal สร้างด้วย zero_goal เท่านั้น (โน้ต goal เป็น projection ของ goals.jsonl)");
   const evidence = normalizeStringArray(args.evidence);
   // กฎ 3.1: atomic/entity ต้องมี evidence ≥ 1 ไม่ใช่ fleeting
   if ((type === "atomic" || type === "entity") && evidence.length < 1) {
@@ -1329,6 +1344,282 @@ function clampText(v: unknown, max: number): string | undefined {
   return typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined;
 }
 
+// ---------- goals (v2.10.0): goal object + operator gate + should-run (adopt จาก LoopX) ----------
+// แยกหน้าที่ชัด: goals.jsonl = source of truth (event log) · โน้ต 10_Notes/Goals/ = projection ห้ามแก้มือ
+// Todo contract: Next Action = 1 ประโยค routing / User Todo = คนทำ (user_gate บล็อก) / Agent Todo = agent ทำเอง
+const GOAL_DIR = "10_Notes/Goals";
+const GOAL_LIFECYCLES = ["active", "paused", "done"] as const;
+const GATE_DECISIONS = ["approve", "reject", "defer"] as const;
+const SHOULDRUN_FAIL_STREAK = 3;
+
+function goalEventBase(type: GoalEvent["type"], goalId: string): GoalEvent {
+  return { id: genId(), ts: new Date().toISOString(), goal: goalId, type, actor: ACTOR };
+}
+
+/** projection: render goal view → โน้ต (id โน้ต = goal id เดียวกัน — ลิงก์/ค้นหาง่าย) */
+function regenerateGoalNote(goalId: string, manifest: Map<string, ManifestRecord>): { id: string; path: string } | null {
+  const view = foldGoal(readGoalEvents(ROOT), goalId);
+  if (!view) return null;
+  const hub = hubIdFromManifest(manifest);
+  const existing = manifest.get(goalId);
+  let meta: NoteMeta | null = null;
+  if (existing) {
+    try {
+      meta = parseNoteFile(readFileSync(path.join(ROOT, existing.path), "utf8")).meta;
+    } catch {
+      meta = null;
+    }
+  }
+  const now = today();
+  if (!meta) {
+    meta = {
+      id: view.id,
+      type: "goal",
+      title: view.title,
+      created: view.created.slice(0, 10),
+      updated: now,
+      aliases: [`goal: ${view.title}`],
+      tags: ["goal", "system"],
+      domain: "system",
+      privacy: "T0",
+      state: "active",
+      links: hub ? [{ to: hub, rel: "inbox-of" }] : [],
+      evidence: [".kb/goals.jsonl"],
+    };
+  }
+  meta.title = view.title;
+  meta.updated = now;
+  meta.state = view.state === "done" ? "archive" : view.state === "paused" ? "supporting" : "active";
+  if (meta.links.length === 0 && hub) meta.links.push({ to: hub, rel: "inbox-of" });
+
+  const userTodos = view.todos.filter((t) => t.role === "user");
+  const agentTodos = view.todos.filter((t) => t.role === "agent");
+  const lines = [
+    `# ${view.title}`,
+    "",
+    "> goal object — projection ของ `.kb/goals.jsonl` (source of truth) ห้ามแก้มือ ใช้ `zero_goal` / `zero_gate`",
+    `> state: **${view.state}** · quota.compute: **${view.quota}** · เช็คก่อนรัน: \`zero_should_run\``,
+    "",
+    "## Objective",
+    view.objective || "(ยังไม่ระบุ)",
+    "",
+    "## Next Action",
+    view.next_action || "(ยังไม่มี — 1 ประโยค routing สำหรับ step ถัดไป ห้ามยัด checklist)",
+    "",
+    `## User Todo (${userTodos.filter((t) => !t.done).length} เปิด)`,
+  ];
+  if (userTodos.length === 0) lines.push("- (ไม่มี)");
+  for (const t of userTodos) lines.push(`- [${t.done ? "x" : " "}] ${t.text} _(${t.task_class}${t.blocks_agent ? ` · blocks ${t.blocks_agent}` : ""} · \`${t.id.slice(-4)}\`)_`);
+  lines.push("", `## Agent Todo (${agentTodos.filter((t) => !t.done).length} เปิด)`);
+  if (agentTodos.length === 0) lines.push("- (ไม่มี)");
+  for (const t of agentTodos) lines.push(`- [${t.done ? "x" : " "}] ${t.text} _(${t.task_class} · \`${t.id.slice(-4)}\`)_`);
+  lines.push("", "## Gates");
+  if (view.gates.length === 0) lines.push("- (ไม่มี)");
+  for (const g of view.gates) lines.push(`- [${g.status}] ${g.question} _(\`${g.id.slice(-4)}\`)_${g.answer ? ` — ${g.answer}` : ""}`);
+  const eps = readEpisodes(ROOT).filter((e) => e.goal === goalId).slice(-5).reverse();
+  lines.push("", `## Evidence ล่าสุด (${eps.length})`);
+  if (eps.length === 0) lines.push("- (ยังไม่มี episode ผูก goal นี้ — ส่ง field goal ตอน zero_episode)");
+  for (const e of eps) lines.push(`- \`${e.ts.slice(0, 16).replace("T", " ")}\` **${e.outcome}** · ${e.task.slice(0, 100)} _(${e.runtime})_`);
+  let body = lines.join("\n") + "\n";
+  body = regenerateLinksBlock(body, meta, manifest);
+
+  const newRel = `${GOAL_DIR}/${view.id} - ${sanitizeSlug(view.title)}.md`;
+  const content = serializeNote({ meta, body });
+  const abs = path.join(ROOT, newRel);
+  mkdirSync(path.dirname(abs), { recursive: true });
+  if (existing && existing.path !== newRel) {
+    try {
+      renameSync(path.join(ROOT, existing.path), abs);
+    } catch {
+      /* เขียนใหม่แทน */
+    }
+  }
+  atomicWrite(abs, content);
+  upsertManifest(ROOT, {
+    id: meta.id, path: newRel, type: meta.type, title: meta.title, domain: meta.domain,
+    privacy: meta.privacy, created: meta.created, updated: meta.updated, sha256: sha256(content),
+  });
+  return { id: meta.id, path: newRel };
+}
+
+function handleGoal(args: Record<string, unknown>): unknown {
+  ensureBrain();
+  return withLock(ROOT, () => {
+    const events = readGoalEvents(ROOT);
+    let goalId = getString(args, "id") ?? "";
+    const state = getString(args, "state") as GoalLifecycle | undefined;
+    if (state && !(GOAL_LIFECYCLES as readonly string[]).includes(state)) {
+      throw new Error(`state ต้องเป็น ${GOAL_LIFECYCLES.join("|")}`);
+    }
+    const quotaRaw = args.quota;
+    const quota = quotaRaw === undefined ? undefined : Number(quotaRaw);
+    if (quota !== undefined && (!Number.isFinite(quota) || quota < 0 || quota > 1)) {
+      throw new Error("quota ต้องอยู่ในช่วง 0..1 (0=compute-paused)");
+    }
+    if (!goalId) {
+      const title = getString(args, "title");
+      if (!title) throw new Error("สร้าง goal ใหม่ต้องระบุ title");
+      goalId = genId();
+      const ev = goalEventBase("create", goalId);
+      ev.title = title;
+      const objective = getString(args, "objective");
+      if (objective) ev.objective = objective;
+      if (quota !== undefined) ev.quota = quota;
+      const nextAction = getString(args, "next_action");
+      if (nextAction) ev.next_action = nextAction;
+      appendGoalEvent(ROOT, ev);
+      events.push(ev);
+      audit(ROOT, ACTOR, "brain_goal_create", goalId, `title=${title.slice(0, 80)}`);
+    } else {
+      if (!foldGoal(events, goalId)) throw new Error(`ไม่พบ goal id=${goalId}`);
+      const upd = goalEventBase("update", goalId);
+      let touched = false;
+      const title = getString(args, "title");
+      if (title) { upd.title = title; touched = true; }
+      const objective = getString(args, "objective");
+      if (objective !== undefined) { upd.objective = objective; touched = true; }
+      if (state) { upd.state = state; touched = true; }
+      if (quota !== undefined) { upd.quota = quota; touched = true; }
+      const nextAction = getString(args, "next_action");
+      if (nextAction !== undefined) { upd.next_action = nextAction; touched = true; }
+      if (touched) {
+        appendGoalEvent(ROOT, upd);
+        events.push(upd);
+        audit(ROOT, ACTOR, "brain_goal_update", goalId, `fields=${[title && "title", objective !== undefined && "objective", state && "state", quota !== undefined && "quota", nextAction !== undefined && "next_action"].filter(Boolean).join(",")}`);
+      }
+    }
+    const taskClass = getString(args, "task_class");
+    const blocksAgent = getString(args, "blocks_agent");
+    for (const [role, text] of [["user", getString(args, "add_user_todo")], ["agent", getString(args, "add_agent_todo")]] as const) {
+      if (!text) continue;
+      const ev = goalEventBase("todo_add", goalId);
+      ev.todo_id = genId();
+      ev.role = role as GoalEvent["role"];
+      ev.text = text;
+      if (taskClass) ev.task_class = taskClass;
+      if (blocksAgent) ev.blocks_agent = blocksAgent;
+      appendGoalEvent(ROOT, ev);
+      events.push(ev);
+      audit(ROOT, ACTOR, "brain_goal_todo_add", goalId, `role=${role} text=${text.slice(0, 60)}`);
+    }
+    const doneTodo = getString(args, "done_todo");
+    if (doneTodo) {
+      const view = foldGoal(events, goalId);
+      const hit = view?.todos.find((t) => !t.done && (t.id === doneTodo || t.id.endsWith(doneTodo)));
+      if (!hit) throw new Error(`ไม่พบ todo ที่ยังเปิดอยู่: ${doneTodo} (ใช้ id เต็มหรือ 4 ตัวท้าย)`);
+      const ev = goalEventBase("todo_done", goalId);
+      ev.todo_id = hit.id;
+      appendGoalEvent(ROOT, ev);
+      events.push(ev);
+      audit(ROOT, ACTOR, "brain_goal_todo_done", goalId, `todo=${hit.id}`);
+    }
+    const note = regenerateGoalNote(goalId, readManifest(ROOT));
+    const view = foldGoal(readGoalEvents(ROOT), goalId);
+    return { ok: true, goal: view, note_path: note?.path ?? null };
+  });
+}
+
+function handleGoals(args: Record<string, unknown>): unknown {
+  ensureBrain();
+  const state = getString(args, "state");
+  let views = foldAllGoals(readGoalEvents(ROOT));
+  if (state) views = views.filter((v) => v.state === state);
+  return {
+    ok: true,
+    count: views.length,
+    goals: views.map((v) => ({
+      id: v.id,
+      title: v.title,
+      state: v.state,
+      quota: v.quota,
+      next_action: v.next_action || null,
+      open_user_todos: v.todos.filter((t) => !t.done && t.role === "user").length,
+      open_agent_todos: v.todos.filter((t) => !t.done && t.role === "agent").length,
+      pending_gates: v.gates.filter((g) => g.status === "pending").length,
+      updated: v.updated,
+    })),
+  };
+}
+
+function handleGate(args: Record<string, unknown>): unknown {
+  ensureBrain();
+  const goalId = getString(args, "goal");
+  if (!goalId) throw new Error("ต้องระบุ goal");
+  const action = getString(args, "action");
+  if (action !== "ask" && action !== "answer") throw new Error("action ต้องเป็น ask|answer");
+  return withLock(ROOT, () => {
+    const events = readGoalEvents(ROOT);
+    const view = foldGoal(events, goalId);
+    if (!view) throw new Error(`ไม่พบ goal id=${goalId}`);
+    if (action === "ask") {
+      const question = getString(args, "question");
+      if (!question) throw new Error("ต้องระบุ question (คำถามเจาะจงให้ป๊าตอบ)");
+      const ev = goalEventBase("gate_ask", goalId);
+      ev.gate_id = genId();
+      ev.question = question;
+      appendGoalEvent(ROOT, ev);
+      audit(ROOT, ACTOR, "brain_gate_ask", goalId, question.slice(0, 80));
+      regenerateGoalNote(goalId, readManifest(ROOT));
+      return { ok: true, gate_id: ev.gate_id, status: "pending", hint: "gate นี้บล็อก zero_should_run จนกว่าจะ answer" };
+    }
+    const gateId = getString(args, "gate_id");
+    if (!gateId) throw new Error("ต้องระบุ gate_id (id เต็มหรือ 4 ตัวท้าย)");
+    const decision = getString(args, "decision") ?? "";
+    if (!(GATE_DECISIONS as readonly string[]).includes(decision)) {
+      throw new Error(`decision ต้องเป็น ${GATE_DECISIONS.join("|")}`);
+    }
+    const gate = view.gates.find((g) => g.status === "pending" && (g.id === gateId || g.id.endsWith(gateId)));
+    if (!gate) throw new Error(`ไม่พบ pending gate: ${gateId}`);
+    const ev = goalEventBase("gate_answer", goalId);
+    ev.gate_id = gate.id;
+    ev.decision = decision;
+    const note = getString(args, "note");
+    if (note) ev.note = note;
+    appendGoalEvent(ROOT, ev);
+    audit(ROOT, ACTOR, "brain_gate_answer", goalId, `gate=${gate.id} decision=${decision}`);
+    regenerateGoalNote(goalId, readManifest(ROOT));
+    return { ok: true, gate_id: gate.id, decision };
+  });
+}
+
+/** เช็คก่อนรันงานยาว — quota/gate/todo/fail-streak ตัดสินใจก่อนเผา compute (LoopX: quota should-run) */
+function handleShouldRun(args: Record<string, unknown>): unknown {
+  ensureBrain();
+  const goalId = getString(args, "goal");
+  if (!goalId) throw new Error("ต้องระบุ goal (id ของ goal)");
+  const override = args.override === true;
+  const view = foldGoal(readGoalEvents(ROOT), goalId);
+  if (!view) {
+    return {
+      ok: true, should_run: true, found: false, goal: goalId, blockers: [],
+      note: "ไม่พบ goal นี้ — งานจะไม่ถูก track; ถ้าเป็นงานยาวสร้างด้วย zero_goal ก่อน",
+    };
+  }
+  const blockers: string[] = [];
+  if (view.state === "paused") blockers.push("goal paused (state=paused) — terminal จนกว่าจะ zero_goal state=active");
+  if (view.state === "done") blockers.push("goal done แล้ว — ห้ามเผา compute ต่อ");
+  if (view.quota === 0) blockers.push("quota.compute=0 (compute-paused)");
+  for (const g of view.gates.filter((g) => g.status === "pending")) {
+    blockers.push(`gate ค้างคำตอบ: ${g.question} (\`${g.id.slice(-4)}\`) — ให้ป๊าตอบผ่าน zero_gate answer`);
+  }
+  for (const t of view.todos.filter((t) => !t.done && t.role === "user" && t.task_class === "user_gate")) {
+    blockers.push(`user_gate todo: ${t.text} (\`${t.id.slice(-4)}\`)`);
+  }
+  const eps = readEpisodes(ROOT).filter((e) => e.goal === goalId).slice(-SHOULDRUN_FAIL_STREAK);
+  if (!override && eps.length === SHOULDRUN_FAIL_STREAK && eps.every((e) => e.outcome === "fail")) {
+    blockers.push(`episode fail ${SHOULDRUN_FAIL_STREAK} ครั้งติด — STOP→THINK วิเคราะห์สาเหตุก่อน ห้ามรันวิธีเดิมซ้ำ (วิเคราะห์แล้วจะรันต่อ ส่ง override:true)`);
+  }
+  return {
+    ok: true,
+    should_run: blockers.length === 0,
+    goal: { id: view.id, title: view.title, state: view.state, quota: view.quota },
+    blockers,
+    next_action: view.next_action || null,
+    open_agent_todos: view.todos.filter((t) => !t.done && t.role === "agent").map((t) => ({ id: t.id, text: t.text })),
+    notice: "เช็คก่อนรันงานยาวทุกครั้ง (STOP→THINK→RUN ONCE) — blocker ยังไม่ clear ห้ามรัน",
+  };
+}
+
 // ---------- Work Log (fix B: episode แตะกราฟ) ----------
 // episodes.jsonl เป็น source of truth แต่ไม่มี node ในกราฟ Obsidian — Work Log.md เป็น projection
 // ที่ regenerate ทุกครั้งที่มี episode ใหม่ (idempotent) ทำให้ประวัติงานมองเห็นในกราฟ + ผูก hub
@@ -1373,6 +1664,10 @@ function regenerateWorkLog(manifest: Map<string, ManifestRecord>): { id: string;
   for (const e of episodes.slice().reverse()) {
     const ts = e.ts.slice(0, 16).replace("T", " ");
     let line = `- \`${ts}\` **${e.outcome}** · ${e.task.slice(0, 120)} — ${e.method.slice(0, 80)} _(${e.runtime})_`;
+    if (e.goal) {
+      const grec = manifest.get(e.goal);
+      if (grec) line += ` · goal [[${path.basename(grec.path).replace(/\.md$/i, "")}|${e.goal}]]`;
+    }
     if (e.note) {
       const rec = manifest.get(e.note);
       if (rec) line += ` → [[${path.basename(rec.path).replace(/\.md$/i, "")}|${e.note}]]`;
@@ -1408,6 +1703,7 @@ function handleEpisode(args: Record<string, unknown>): unknown {
   const pitfalls = clampText(args.pitfalls, 500);
   const patterns = clampText(args.patterns, 500);
   const improvements = clampText(args.improvements, 500);
+  const goal = clampText(args.goal, 100);
   const record: EpisodeRecord = {
     id: genId(),
     ts: new Date().toISOString(),
@@ -1425,6 +1721,7 @@ function handleEpisode(args: Record<string, unknown>): unknown {
     ...(pitfalls ? { pitfalls } : {}),
     ...(patterns ? { patterns } : {}),
     ...(improvements ? { improvements } : {}),
+    ...(goal ? { goal } : {}),
   };
   return withLock(ROOT, () => {
     appendEpisode(ROOT, record);
@@ -1434,6 +1731,14 @@ function handleEpisode(args: Record<string, unknown>): unknown {
       workLog = regenerateWorkLog(readManifest(ROOT));
     } catch {
       workLog = null;
+    }
+    // episode ผูก goal → อัปเดต projection ของ goal นั้น (ส่วน Evidence ล่าสุด)
+    if (record.goal) {
+      try {
+        regenerateGoalNote(record.goal, readManifest(ROOT));
+      } catch {
+        /* best-effort */
+      }
     }
     audit(
       ROOT,
@@ -1702,6 +2007,7 @@ const TOOLS = [
         pitfalls: { type: "string", description: "กับดักที่เจอ — ค้นคำว่าเคยติดอะไรเจอตรง" },
         patterns: { type: "string", description: "pattern ที่ใช้ซ้ำได้" },
         improvements: { type: "string", description: "รอบหน้าควรทำอะไรดีขึ้น" },
+        goal: { type: "string", description: "goal id ที่งานนี้สังกัด — ผูกเข้า goal object (Evidence) และใช้นับ fail streak ของ zero_should_run" },
         runtime: { type: "string", description: "override runtime (ปกติไม่ต้องส่ง — stamp จาก clientInfo)" },
       },
       required: ["task", "method", "outcome", "evidence"],
@@ -1723,12 +2029,77 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "zero_goal",
+    description:
+      "สร้าง/อัปเดต goal object (งานยาวที่ต้องอยู่รอด session) — ไม่ส่ง id = สร้างใหม่ (ต้องมี title) · ส่ง id = อัปเดต objective/state(active|paused|done)/quota(0..1)/next_action หรือจัดการ todo (add_user_todo/add_agent_todo + task_class: user_gate|user_action|advancement_task|continuous_monitor + blocks_agent, done_todo ด้วย id เต็มหรือ 4 ตัวท้าย) · โน้ต 10_Notes/Goals/ เป็น projection อัปเดตอัตโนมัติ ห้ามแก้มือ",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "goal id (เว้นว่าง = สร้างใหม่)" },
+        title: { type: "string", description: "ชื่องาน (บังคับตอนสร้าง)" },
+        objective: { type: "string", description: "วัตถุประสงค์ — ส่งสตริงว่างเพื่อล้าง" },
+        state: { type: "string", enum: ["active", "paused", "done"], description: "paused/done = terminal บล็อก should_run" },
+        quota: { type: "number", description: "compute quota 0..1 (0 = compute-paused)" },
+        next_action: { type: "string", description: "1 ประโยค routing สำหรับ step ถัดไป — ส่งสตริงว่างเพื่อล้าง" },
+        add_user_todo: { type: "string", description: "todo ที่คนต้องทำ" },
+        add_agent_todo: { type: "string", description: "todo ที่ agent ทำเองได้" },
+        task_class: { type: "string", description: "user_gate(บล็อก agent) | user_action | advancement_task | continuous_monitor" },
+        blocks_agent: { type: "string", description: "agent id ที่ todo นี้บล็อกอยู่" },
+        done_todo: { type: "string", description: "ปิด todo — id เต็มหรือ 4 ตัวท้าย" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "zero_goals",
+    description: "list goals ทั้งหมดแบบกระชับ (filter ด้วย state active|paused|done) — ดู open todos/pending gates ของแต่ละ goal",
+    inputSchema: {
+      type: "object",
+      properties: {
+        state: { type: "string", enum: ["active", "paused", "done"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "zero_gate",
+    description:
+      "operator gate — action=ask ถามคำถามเจาะจงที่ต้องให้ป๊าตอบ (บล็อก should_run จนกว่าตอบ) · action=answer บันทึกคำตอบของป๊า (decision: approve|reject|defer) — คำตอบเป็น state อยู่รอด session",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goal: { type: "string", description: "goal id" },
+        action: { type: "string", enum: ["ask", "answer"] },
+        question: { type: "string", description: "คำถามเจาะจง (ตอน ask)" },
+        gate_id: { type: "string", description: "id เต็มหรือ 4 ตัวท้าย (ตอน answer)" },
+        decision: { type: "string", enum: ["approve", "reject", "defer"] },
+        note: { type: "string", description: "เหตุผลประกอบคำตอบ" },
+      },
+      required: ["goal", "action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "zero_should_run",
+    description:
+      "เช็คก่อนรันงานยาวทุกครั้ง (STOP→THINK→RUN ONCE) — ตอบ should_run + blockers: goal paused/done, quota=0, gate ค้างคำตอบ, user_gate todo, episode fail 3 ครั้งติด (ส่ง override:true ได้เฉพาะหลังวิเคราะห์สาเหตุแล้ว)",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goal: { type: "string", description: "goal id" },
+        override: { type: "boolean", description: "ข้าม fail-streak blocker เมื่อวิเคราะห์สาเหตุครบแล้วเท่านั้น" },
+      },
+      required: ["goal"],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 // ---------- server ----------
 
 const server = new Server(
-  { name: "zero-brain-mcp-server", version: "2.9.0" },
+  { name: "zero-brain-mcp-server", version: "2.10.0" },
   { capabilities: { tools: {} } },
 );
 
@@ -1759,6 +2130,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "zero_match": return ok(await handleMatch(args));
       case "zero_episode": return ok(handleEpisode(args));
       case "zero_episodes": return ok(handleEpisodes(args));
+      case "zero_goal": return ok(handleGoal(args));
+      case "zero_goals": return ok(handleGoals(args));
+      case "zero_gate": return ok(handleGate(args));
+      case "zero_should_run": return ok(handleShouldRun(args));
       default: return fail(`ไม่รู้จัก tool: ${name} (v2.0.0 เปลี่ยนชื่อเป็น zero_* แล้ว)`);
     }
   } catch (err) {

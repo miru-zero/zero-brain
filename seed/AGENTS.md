@@ -16,6 +16,14 @@
 4. **เช้า** — `zero_home` ดู Today · **ก่อนนอน** — `zero_nightly` ปิดวงจร
 5. **สุขภาพสมอง** — `zero_health` เป็นครั้งคราว (orphans/dead links/packs)
 
+## งานยาว (loop engineering)
+
+1. **เริ่มงานยาว** — สร้าง goal ด้วย `zero_goal` (title+objective) — goal อยู่รอด session/compact
+2. **ก่อนรันทุกรอบ** — `zero_should_run` เช็ค blocker (paused/quota=0/gate ค้าง/fail 3 ติด) ห้ามรันถ้า blocker ยังไม่ clear
+3. **ต้องการคำตอบจากเจ้าของ** — `zero_gate action=ask` ถามเจาะจง แล้วรอ (อย่าเดา/อย่า poll) คำตอบเป็น state ไม่หาย
+4. **จบงาน/โดนตัด** — `zero_episode` ผูก `goal` เสมอ (task/method/outcome/evidence) — งานค้างกลับมาต่อได้จาก goal note + Work Log
+5. **todo ที่คนต้องทำ** — `zero_goal add_user_todo` (task_class=user_gate ถ้าบล็อก agent) อย่าฝังไว้ในแชท
+
 ## กฎเหล็ก (server enforce ในโค้ด)
 
 - **ไม่มี delete เด็ดขาด** — ซ่อนได้ด้วย `state: archive` เท่านั้น

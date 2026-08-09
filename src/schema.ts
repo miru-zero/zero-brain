@@ -4,7 +4,7 @@
  * ใช้ subset ของ YAML เพื่อเลี่ยง dependency (offline เท่านั้น)
  */
 
-export const NOTE_TYPES = ["fleeting", "atomic", "entity", "moc", "log", "source", "lesson"] as const;
+export const NOTE_TYPES = ["fleeting", "atomic", "entity", "moc", "log", "source", "lesson", "goal"] as const;
 export const PRIVACY_LEVELS = ["T0", "T1", "T2"] as const;
 export const NOTE_STATES = ["active", "supporting", "archive"] as const;
 

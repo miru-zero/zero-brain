@@ -224,6 +224,8 @@ export interface EpisodeRecord {
   patterns?: string;
   /** รอบหน้าควรทำอะไรดีขึ้น */
   improvements?: string;
+  /** goal id ที่ episode นี้สังกัด (v2.10.0 — zero_should_run นับ fail streak จากตรงนี้) */
+  goal?: string;
 }
 
 export function appendEpisode(root: string, record: EpisodeRecord): void {
@@ -233,6 +235,144 @@ export function appendEpisode(root: string, record: EpisodeRecord): void {
 export function readEpisodes(root: string): EpisodeRecord[] {
   return readJsonl<EpisodeRecord>(kbPath(root, "episodes.jsonl"));
 }
+
+// ---------- goals (v2.10.0): event-sourced goal object แรงบันดาลใจจาก LoopX ----------
+// .kb/goals.jsonl = source of truth (event log) · โน้ต 10_Notes/Goals/ เป็น projection เท่านั้น
+// Goal คือวัตถุงานที่อยู่รอด session — objective/state/quota/todos/gates ไม่หายตอน compact
+
+export type GoalLifecycle = "active" | "paused" | "done";
+export type GoalEventType = "create" | "update" | "todo_add" | "todo_done" | "gate_ask" | "gate_answer";
+export type TodoRole = "user" | "agent";
+export type GateStatus = "pending" | "approved" | "rejected" | "deferred";
+
+export interface GoalEvent {
+  id: string;
+  ts: string;
+  goal: string;
+  type: GoalEventType;
+  actor: string;
+  title?: string;
+  objective?: string;
+  quota?: number;
+  state?: GoalLifecycle;
+  next_action?: string;
+  todo_id?: string;
+  role?: TodoRole;
+  task_class?: string;
+  text?: string;
+  blocks_agent?: string;
+  gate_id?: string;
+  question?: string;
+  decision?: string;
+  note?: string;
+}
+
+export interface GoalTodo {
+  id: string;
+  role: TodoRole;
+  task_class: string;
+  text: string;
+  blocks_agent?: string;
+  done: boolean;
+  ts: string;
+}
+
+export interface GoalGate {
+  id: string;
+  question: string;
+  status: GateStatus;
+  answer?: string;
+  ts: string;
+  answer_ts?: string;
+}
+
+export interface GoalView {
+  id: string;
+  title: string;
+  objective: string;
+  state: GoalLifecycle;
+  quota: number;
+  next_action: string;
+  todos: GoalTodo[];
+  gates: GoalGate[];
+  created: string;
+  updated: string;
+}
+
+export function appendGoalEvent(root: string, e: GoalEvent): void {
+  appendJsonl(kbPath(root, "goals.jsonl"), e);
+}
+
+export function readGoalEvents(root: string): GoalEvent[] {
+  return readJsonl<GoalEvent>(kbPath(root, "goals.jsonl"));
+}
+
+/** fold event log → state ปัจจุบันของ goal หนึ่ง (คืน null ถ้าไม่เคยมี create) */
+export function foldGoal(events: GoalEvent[], goalId: string): GoalView | null {
+  let view: GoalView | null = null;
+  for (const e of events) {
+    if (e.goal !== goalId) continue;
+    if (e.type === "create") {
+      view = {
+        id: goalId,
+        title: e.title ?? goalId,
+        objective: e.objective ?? "",
+        state: e.state ?? "active",
+        quota: e.quota ?? 1,
+        next_action: e.next_action ?? "",
+        todos: [],
+        gates: [],
+        created: e.ts,
+        updated: e.ts,
+      };
+      continue;
+    }
+    if (!view) continue;
+    view.updated = e.ts;
+    if (e.type === "update") {
+      if (e.title !== undefined) view.title = e.title;
+      if (e.objective !== undefined) view.objective = e.objective;
+      if (e.state !== undefined) view.state = e.state;
+      if (e.quota !== undefined) view.quota = e.quota;
+      if (e.next_action !== undefined) view.next_action = e.next_action;
+    } else if (e.type === "todo_add" && e.todo_id && e.text && e.role) {
+      view.todos.push({
+        id: e.todo_id,
+        role: e.role,
+        task_class: e.task_class ?? (e.role === "user" ? "user_action" : "advancement_task"),
+        text: e.text,
+        ...(e.blocks_agent ? { blocks_agent: e.blocks_agent } : {}),
+        done: false,
+        ts: e.ts,
+      });
+    } else if (e.type === "todo_done" && e.todo_id) {
+      const t = view.todos.find((x) => x.id === e.todo_id || x.id.startsWith(e.todo_id ?? ""));
+      if (t) t.done = true;
+    } else if (e.type === "gate_ask" && e.gate_id && e.question) {
+      view.gates.push({ id: e.gate_id, question: e.question, status: "pending", ts: e.ts });
+    } else if (e.type === "gate_answer" && e.gate_id) {
+      const g = view.gates.find((x) => x.id === e.gate_id || x.id.startsWith(e.gate_id ?? ""));
+      if (g && g.status === "pending") {
+        g.status = (e.decision === "approve" ? "approved" : e.decision === "reject" ? "rejected" : "deferred") as GateStatus;
+        if (e.note) g.answer = e.note;
+        g.answer_ts = e.ts;
+      }
+    }
+  }
+  return view;
+}
+
+export function foldAllGoals(events: GoalEvent[]): GoalView[] {
+  const ids: string[] = [];
+  for (const e of events) if (!ids.includes(e.goal)) ids.push(e.goal);
+  const out: GoalView[] = [];
+  for (const id of ids) {
+    const v = foldGoal(events, id);
+    if (v) out.push(v);
+  }
+  return out;
+}
+
 
 // ---------- write lock (กันหลาย MCP client เขียนชน) ----------
 // 4 clients (codex/kimi-claw/kimi-code/daimon) ผูก brain เดียวกัน — appendFileSync ดิบเสี่ยง
