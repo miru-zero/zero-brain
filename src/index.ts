@@ -41,6 +41,12 @@
  * read/read_session ตอบสถานะสั้น {found:false} + hint 1 บรรทัด แทน error blob
  * · find_session/match คืน payload ตัดฟิลด์+ความยาว (full:true ค่อยคืนดิบ)
  * เป้าหมาย: res บอกแค่ เจอ/ไม่เจอ มี/ไม่มี — ไม่ load token มาทิ้ง
+ *
+ * v2.9.0 — graph completeness: zero_episode regenerate 20_Atlas/Work Log.md
+ * (projection ของ episodes.jsonl ผูก hub — episode ไม่หายจากกราฟอีก) /
+ * write ไม่ส่ง links → auto-link เข้า hub (rel=inbox-of) บังคับกฎ "โน้ตใหม่ห้ามลอย" /
+ * Today.md regen เก็บ manual sections (## Captures ไม่ถูกลบเงียบๆ) /
+ * search match ด้วย note id ตรงๆ + tokenize AND fallback (ค้นหลายคำจำไม่ exact)
  */
 
 import { execSync } from "node:child_process";
@@ -485,7 +491,15 @@ function writeNoteInner(args: Record<string, unknown>): unknown {
     warnings.push(`title "${title}" ดูไม่ใช่แนวคิด — โน้ตถาวรควรตั้งชื่อเป็นแนวคิด/ข้อเสนอ ไม่ใช่ "สรุป..." หรือ "notes on..."`);
   }
   if (meta.links.length === 0) {
-    warnings.push("โน้ตไม่มี links — จะลอยในกราฟ Obsidian: ใส่ links หรือ zero_link เข้า MOC/Project Scope อย่างน้อย 1 เส้น (กฎ: โน้ตใหม่ห้ามลอย)");
+    // fix C: บังคับกันลอยจริง — ถ้าไม่ส่ง links มาเลย auto-link เข้า hub (resolve จาก manifest ไม่ hard-code)
+    // ไม่ hard-error เพราะ agent retry loop เผา token; ถ้า brain ใหม่ยังไม่มี hub ค่อย fallback เป็นเตือนเฉยๆ
+    const hub = hubIdFromManifest(readManifest(ROOT));
+    if (hub) {
+      meta.links.push({ to: hub, rel: "inbox-of" });
+      warnings.push("โน้ตไม่มี links — auto-link เข้า hub (rel=inbox-of) กันลอยตามกฎ 'โน้ตใหม่ห้ามลอย' — ควร zero_link เข้า MOC/โปรเจ็คที่เกี่ยวข้องเพิ่มอีกเส้น");
+    } else {
+      warnings.push("โน้ตไม่มี links — จะลอยในกราฟ Obsidian: ใส่ links หรือ zero_link เข้า MOC/Project Scope อย่างน้อย 1 เส้น (กฎ: โน้ตใหม่ห้ามลอย)");
+    }
   }
   // regenerate links block ให้กราฟ Obsidian เห็นเส้น (frontmatter links อย่างเดียวกราฟไม่วาด)
   body = regenerateLinksBlock(body, meta, readManifest(ROOT));
@@ -640,8 +654,18 @@ function handleSearch(args: Record<string, unknown>): unknown {
       const inTitle = parsed.meta.title.toLowerCase().includes(query);
       const inAliases = parsed.meta.aliases.some((a) => a.toLowerCase().includes(query));
       const inTags = parsed.meta.tags.some((t) => t.toLowerCase().includes(query));
+      const inId = rec.id.toLowerCase().includes(query); // ค้นด้วย note id ได้โดยตรง (เช่น 20260802-062822-2vlu)
       const bodyIdx = parsed.body.toLowerCase().indexOf(query);
-      if (!inTitle && !inAliases && !inTags && bodyIdx < 0) continue;
+      if (!inTitle && !inAliases && !inTags && !inId && bodyIdx < 0) {
+        // fallback tokenize: query หลายคำ (จำไม่ exact) — ทุก token (≥2 ตัวอักษร) ต้องเจอใน title/aliases/tags/id/body
+        const tokens = query.split(/[\s,;/]+/).filter((t) => t.length >= 2);
+        if (tokens.length > 1) {
+          const hay = `${parsed.meta.title} ${parsed.meta.aliases.join(" ")} ${parsed.meta.tags.join(" ")} ${rec.id} ${parsed.body}`.toLowerCase();
+          if (!tokens.every((t) => hay.includes(t))) continue;
+        } else {
+          continue;
+        }
+      }
       if (bodyIdx >= 0) {
         const start = Math.max(0, bodyIdx - 40);
         snippet = parsed.body.slice(start, bodyIdx + 80).replace(/\s+/g, " ").trim();
@@ -1034,6 +1058,22 @@ function homeInner(args: Record<string, unknown>): unknown {
   const todayPath = path.join(ROOT, "20_Atlas", "Today.md");
   const home = existsSync(homePath) ? readFileSync(homePath, "utf8") : "";
 
+  // เก็บ manual sections ของ Today.md เดิมไว้ (เช่น "## Captures" ที่ zero_capture เขียน)
+  // — regen เดิมเขียนทับทั้งไฟล์ ทำ capture หายเงียบๆ ทุกครั้งที่ zero_home/nightly รัน
+  const prevToday = existsSync(todayPath) ? readFileSync(todayPath, "utf8") : "";
+  const manualSections: string[] = [];
+  const secHeaders = [...prevToday.matchAll(/^## .*$/gm)];
+  for (let i = 0; i < secHeaders.length; i++) {
+    const cur = secHeaders[i];
+    if (!cur) continue;
+    const header = cur[0];
+    if (/^## (Active notes|Fleeting 24h)/.test(header)) continue; // managed — สร้างใหม่ด้านล่าง
+    const start = cur.index ?? 0;
+    const nxt = secHeaders[i + 1];
+    const end = nxt ? (nxt.index ?? prevToday.length) : prevToday.length;
+    manualSections.push(prevToday.slice(start, end).trim());
+  }
+
   // รีเฟรช Today.md: โน้ต state:active + fleeting 24h ล่าสุด
   const manifest = readManifest(ROOT);
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
@@ -1076,6 +1116,7 @@ function homeInner(args: Record<string, unknown>): unknown {
   for (const r of recentFleeting) lines.push(`- [[${r.id}]] ${r.title}`);
   if (recentFleeting.length === 0) lines.push("- (ไม่มี)");
   lines.push("");
+  if (manualSections.length > 0) lines.push(...manualSections, "");
   const todayContent = lines.join("\n");
   atomicWrite(todayPath, todayContent);
   // ไม่คืน Home.md ตาม default — Home โตเรื่อยๆ ให้ขอเองด้วย include_home=true
@@ -1288,6 +1329,67 @@ function clampText(v: unknown, max: number): string | undefined {
   return typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined;
 }
 
+// ---------- Work Log (fix B: episode แตะกราฟ) ----------
+// episodes.jsonl เป็น source of truth แต่ไม่มี node ในกราฟ Obsidian — Work Log.md เป็น projection
+// ที่ regenerate ทุกครั้งที่มี episode ใหม่ (idempotent) ทำให้ประวัติงานมองเห็นในกราฟ + ผูก hub
+const WORKLOG_REL = "20_Atlas/Work Log.md";
+const WORKLOG_MAX = 100;
+
+function regenerateWorkLog(manifest: Map<string, ManifestRecord>): { id: string; path: string } | null {
+  const all = readEpisodes(ROOT);
+  if (all.length === 0) return null;
+  const episodes = all.slice(-WORKLOG_MAX);
+  const hub = hubIdFromManifest(manifest);
+  // คง id/created เดิมถ้าเคยมี — หา record จาก path แล้ว parse meta จากไฟล์
+  let meta: NoteMeta | null = null;
+  for (const rec of manifest.values()) {
+    if (rec.path !== WORKLOG_REL) continue;
+    try {
+      const parsed = parseNoteFile(readFileSync(path.join(ROOT, rec.path), "utf8"));
+      meta = parsed.meta;
+    } catch { meta = null; }
+    break;
+  }
+  const now = today();
+  if (!meta) {
+    meta = {
+      id: genId(), type: "log", title: "Work Log — episode ของทุก runtime",
+      created: now, updated: now, aliases: ["work log", "episode log"], tags: ["system", "episodes"],
+      domain: "system", privacy: "T0", state: "active",
+      links: hub ? [{ to: hub, rel: "inbox-of" }] : [], evidence: [".kb/episodes.jsonl"],
+    };
+  } else {
+    meta.updated = now;
+    if (meta.links.length === 0 && hub) meta.links.push({ to: hub, rel: "inbox-of" });
+  }
+  const lines = [
+    "# Work Log — episode ของทุก runtime",
+    "",
+    "> projection ของ `.kb/episodes.jsonl` (source of truth) — regenerate อัตโนมัติทุก zero_episode ห้ามแก้มือ",
+    "> ค้นเชิงเนื้อหา: `zero_episodes` / `zero_match` · เก็บย้อนหลังสูงสุด " + WORKLOG_MAX + " รายการ",
+    "",
+    `## Episodes ล่าสุด (${episodes.length}/${all.length})`,
+  ];
+  for (const e of episodes.slice().reverse()) {
+    const ts = e.ts.slice(0, 16).replace("T", " ");
+    let line = `- \`${ts}\` **${e.outcome}** · ${e.task.slice(0, 120)} — ${e.method.slice(0, 80)} _(${e.runtime})_`;
+    if (e.note) {
+      const rec = manifest.get(e.note);
+      if (rec) line += ` → [[${path.basename(rec.path).replace(/\.md$/i, "")}|${e.note}]]`;
+    }
+    lines.push(line);
+  }
+  let body = lines.join("\n") + "\n";
+  body = regenerateLinksBlock(body, meta, manifest);
+  const content = serializeNote({ meta, body });
+  atomicWrite(path.join(ROOT, WORKLOG_REL), content);
+  upsertManifest(ROOT, {
+    id: meta.id, path: WORKLOG_REL, type: meta.type, title: meta.title, domain: meta.domain,
+    privacy: meta.privacy, created: meta.created, updated: meta.updated, sha256: sha256(content),
+  });
+  return { id: meta.id, path: WORKLOG_REL };
+}
+
 function handleEpisode(args: Record<string, unknown>): unknown {
   ensureBrain();
   const task = clampText(args.task, 500);
@@ -1326,6 +1428,13 @@ function handleEpisode(args: Record<string, unknown>): unknown {
   };
   return withLock(ROOT, () => {
     appendEpisode(ROOT, record);
+    // best-effort: Work Log พังไม่ควรทำ episode หาย (jsonl คือ source of truth)
+    let workLog: { id: string; path: string } | null = null;
+    try {
+      workLog = regenerateWorkLog(readManifest(ROOT));
+    } catch {
+      workLog = null;
+    }
     audit(
       ROOT,
       ACTOR,
@@ -1333,7 +1442,7 @@ function handleEpisode(args: Record<string, unknown>): unknown {
       ".kb/episodes.jsonl",
       `outcome=${record.outcome} runtime=${record.runtime} task=${record.task.slice(0, 80)}`,
     );
-    return { ok: true, episode: record };
+    return { ok: true, episode: record, work_log: workLog?.path ?? null };
   });
 }
 
@@ -1619,7 +1728,7 @@ const TOOLS = [
 // ---------- server ----------
 
 const server = new Server(
-  { name: "zero-brain-mcp-server", version: "2.8.0" },
+  { name: "zero-brain-mcp-server", version: "2.9.0" },
   { capabilities: { tools: {} } },
 );
 

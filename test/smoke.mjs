@@ -606,6 +606,45 @@ try {
   const diskEnc3 = readFileSync(path.join(root, updEncNoop.data.path), "utf8");
   check("T2 ยัง enc:v1: ครั้งเดียว (ไม่ double-encrypt)", diskEnc3.split("enc:v1:").length - 1 === 1);
   check("T2 ciphertext ไม่มี block แปลกปลอม", !diskEnc3.includes("zero-links:begin"));
+
+  // ---- 25. v2.9.0 graph completeness (Work Log / Today preserve / search id+tokenize) ----
+  console.log("25) v2.9.0 graph completeness");
+  // (a) zero_episode → Work Log.md ถูกสร้าง + มีบรรทัด episode + wikilink โน้ตที่เกี่ยว
+  const ep = await client.call("zero_episode", {
+    task: "smoke episode worklog", method: "smoke.mjs", outcome: "pass",
+    evidence: "smoke fixture", note: note1.data.id,
+  });
+  check("episode สำเร็จ", ep.data.ok === true, JSON.stringify(ep.data));
+  check("episode คืน work_log path", ep.data.work_log === "20_Atlas/Work Log.md", JSON.stringify(ep.data.work_log));
+  const wlBody = readFileSync(path.join(root, "20_Atlas", "Work Log.md"), "utf8");
+  check("Work Log มีบรรทัด episode", wlBody.includes("smoke episode worklog"));
+  check("Work Log wikilink ไปโน้ตที่เกี่ยว (stem จริง)",
+    new RegExp(`\\[\\[${note1.data.id} - [^\\]|]+\\|${note1.data.id}\\]\\]`).test(wlBody), wlBody.slice(-400));
+  const ep2 = await client.call("zero_episode", {
+    task: "smoke episode second", method: "smoke.mjs", outcome: "fail", evidence: "smoke fixture 2",
+  });
+  check("episode 2 สำเร็จ", ep2.data.ok === true);
+  const wlBody2 = readFileSync(path.join(root, "20_Atlas", "Work Log.md"), "utf8");
+  check("Work Log regenerate: episode ใหม่เข้า + เก่าไม่หาย",
+    wlBody2.includes("smoke episode second") && wlBody2.includes("**fail**") && wlBody2.includes("smoke episode worklog"));
+  // (b) Today.md regen เก็บ ## Captures — ก่อนหน้านี้ zero_home ลบเงียบๆ
+  await client.call("zero_capture", { text: "capture ก่อน regen ทดสอบ preserve" });
+  const todayBefore = readFileSync(path.join(root, "20_Atlas", "Today.md"), "utf8");
+  check("capture ลง ## Captures ก่อน regen", todayBefore.includes("## Captures") && todayBefore.includes("capture ก่อน regen"));
+  await client.call("zero_home", {});
+  const todayPreserve = readFileSync(path.join(root, "20_Atlas", "Today.md"), "utf8");
+  check("regen แล้ว ## Captures ยังอยู่", todayPreserve.includes("## Captures") && todayPreserve.includes("capture ก่อน regen"),
+    todayPreserve.slice(-300));
+  // (c) search ด้วย note id ตรงๆ
+  const sId = await client.call("zero_search", { query: note1.data.id });
+  check("search เจอด้วย note id", (sId.data.results ?? []).some((h) => h.id === note1.data.id),
+    JSON.stringify(sId.data).slice(0, 200));
+  // (d) search tokenize AND fallback — คำไม่ติดกันในเนื้อ
+  const sTok = await client.call("zero_search", { query: "gravity masses" });
+  check("search tokenize AND เจอ", (sTok.data.results ?? []).some((h) => h.id === note1.data.id),
+    JSON.stringify(sTok.data).slice(0, 200));
+  const sTokMiss = await client.call("zero_search", { query: "gravity zzznotfound" });
+  check("tokenize คำใดคำหนึ่งไม่เจอ = ไม่คืน", !(sTokMiss.data.results ?? []).some((h) => h.id === note1.data.id));
 } catch (err) {
   failed++;
   console.error("FATAL:", err);
@@ -619,5 +658,5 @@ if (failed > 0) {
   console.error(`SMOKE TEST FAILED (${failed} ข้อ)`);
   process.exit(1);
 }
-console.log("SMOKE TEST PASSED (ครบ 24 ข้อ)");
+console.log("SMOKE TEST PASSED (ครบ 25 ข้อ)");
 process.exit(0);
