@@ -23,7 +23,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+
+/** node:sqlite เป็น optional — runtime บางตัว (node <22.5 / build ตัดทิ้ง) ไม่มี built-in นี้
+ *  import ตรงๆ จะทำให้ module ทั้งก้อนตายตั้งแต่ load → zero_match/zero_find_session พังหมด
+ *  เลย require แบบ lazy+กันไว้: ไม่มี = ชื่อห้องจาก sidebar ใช้ไม่ได้ แต่ค้นจาก title/content ทำงานต่อปกติ */
+let DatabaseSync = null;
+try {
+  DatabaseSync = createRequire(import.meta.url)('node:sqlite').DatabaseSync;
+} catch { /* runtime นี้ไม่มี node:sqlite — loadSqliteTitles จะคืนแผนที่ว่าง */ }
+export const SQLITE_AVAILABLE = DatabaseSync != null;
 
 const HOME = os.homedir();
 const MIRU_HOME = path.join(HOME, '.miru_zero');
@@ -40,7 +49,7 @@ function norm(s) {
 /** ชื่อห้องสะอาด (ชื่อใน sidebar) จาก hosted-logical sqlite — node:sqlite built-in (node v24) · ล็อก/ไม่รองรับ = คืนแผนที่ว่าง แล้ว fallback ไป title ของ state.json */
 function loadSqliteTitles(dbPath) {
   const map = new Map();
-  if (!dbPath || !fs.existsSync(dbPath)) return map;
+  if (!DatabaseSync || !dbPath || !fs.existsSync(dbPath)) return map; // runtime ไม่มี sqlite → ข้ามเงียบๆ ไปใช้ title chain เดิม
   try {
     const db = new DatabaseSync(dbPath, { readonly: true });
     try {
