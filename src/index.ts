@@ -404,12 +404,14 @@ function hubIdFromManifest(manifest: Map<string, ManifestRecord>): string | null
 }
 
 // เพิ่มบรรทัด capture ใต้ "## Captures" ของ Today.md (best-effort — ห้ามทำ capture พัง)
-function appendTodayCapture(meta: NoteMeta): boolean {
+// wikilink ใช้ path-stem ไม่ใช่ id — id ของ legacy note ไม่ตรงชื่อไฟล์ กราฟ Obsidian จะวาด ghost node ลอย
+function appendTodayCapture(meta: NoteMeta, relPath: string): boolean {
   const todayFile = path.join(ROOT, "20_Atlas", "Today.md");
   if (!existsSync(todayFile)) return false;
-  const line = `- [[${meta.id}]] ${meta.title} _(fleeting · ${meta.domain})_`;
+  const stem = relPath.replace(/\.md$/i, "");
+  const line = `- [[${stem}|${meta.title}]] _(fleeting · ${meta.domain})_`;
   const text = readFileSync(todayFile, "utf8");
-  if (text.includes(`[[${meta.id}]]`)) return true; // idempotent
+  if (text.includes(`[[${stem}|`)) return true; // idempotent
   const section = "## Captures";
   let next: string;
   if (text.includes(section)) {
@@ -449,7 +451,7 @@ function captureInner(args: Record<string, unknown>): unknown {
   const relPath = saveNote("00_Fleeting", meta, body, false);
   let todayAppended = false;
   try {
-    todayAppended = appendTodayCapture(meta);
+    todayAppended = appendTodayCapture(meta, relPath);
   } catch {
     todayAppended = false; // Today.md มีปัญหาไม่ควรทำ capture พัง
   }
@@ -1124,11 +1126,12 @@ function homeInner(args: Record<string, unknown>): unknown {
     `## Active notes (${active.length})`,
   ];
   // cap จำนวนที่ลง Today.md — atlas ถูกอ่านทุก session ห้ามบวมตามจำนวนโน้ต
-  for (const r of active.slice(0, TODAY_MAX_ACTIVE)) lines.push(`- [[${r.id}]] ${r.title} _(${r.type}/${r.domain})_`);
+  // wikilink ใช้ path-stem|title ไม่ใช่ [[id]] — id ของ legacy note ไม่ตรงชื่อไฟล์ กราฟ Obsidian จะวาด ghost node ลอย
+  for (const r of active.slice(0, TODAY_MAX_ACTIVE)) lines.push(`- [[${r.path.replace(/\.md$/i, "")}|${r.title}]] _(${r.type}/${r.domain})_`);
   if (active.length > TODAY_MAX_ACTIVE) lines.push(`- …และอีก ${active.length - TODAY_MAX_ACTIVE} ใบ (ค้นต่อด้วย zero_search)`);
   if (active.length === 0) lines.push("- (ยังไม่มี)");
   lines.push("", `## Fleeting 24h ล่าสุด (${recentFleeting.length})`);
-  for (const r of recentFleeting) lines.push(`- [[${r.id}]] ${r.title}`);
+  for (const r of recentFleeting) lines.push(`- [[${r.path.replace(/\.md$/i, "")}|${r.title}]]`);
   if (recentFleeting.length === 0) lines.push("- (ไม่มี)");
   lines.push("");
   if (manualSections.length > 0) lines.push(...manualSections, "");
