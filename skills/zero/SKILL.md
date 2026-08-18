@@ -22,7 +22,11 @@ short_description: Auto-activate when the user types /zero or asks about the Zer
 
 > **Skills index lifecycle**: index สร้างตอน session เริ่ม (และ rebuild ตอน compact) — skill ที่ลงกลาง session จะ **ไม่เข้า index ทันที** · ถ้าป๊าพิมพ์ /zero แล้วไม่ทริกเกอร์ ให้เช็คว่า session นี้เก่ากว่าตอนติดตั้งไหม → ทางแก้: เปิด session ใหม่ (หรือรอ compact)
 
-1. **เช็ค MCP ก่อนเลย** — ถ้า session นี้ไม่มี tools `zero_*` แปลว่า client ยังไม่ได้ต่อ zero-brain → รัน `node ~/.zero/mcp/zero-brain/tools/setup-agents.mjs` แล้วบอกป๊า restart client · **ห้าม sync/แก้ brain ด้วย file tools แทนเด็ดขาด**
+1. **เช็ค MCP ด้วยการเรียกจริงเท่านั้น ห้ามเดา** — โมเดล list tools ตัวเองไม่ได้ ความรู้สึกว่า "ไม่เห็น tools `zero_*`" ไม่ใช่หลักฐาน · ให้เรียก `zero_health` เลย:
+   - ตอบ `ok:true` → **MCP ผูกอยู่แล้ว ทำข้อ 2 ต่อทันที — ห้ามพูดว่า "ยังไม่ได้ผูก" และห้ามสั่ง setup/restart ใหม่เด็ดขาด** (CLI ผูก auto ทุก boot ผ่าน `~/.miru_zero/mcp.json` และ turn จะรอ MCP connect ก่อนคุยอยู่แล้ว)
+   - error ชัดเจนว่า tool ไม่มีในระบบ (unknown tool) → ค่อยรัน `node ~/.zero/mcp/zero-brain/tools/setup-agents.mjs` แล้วบอกป๊า restart client
+   - client ไม่มี MCP runtime → ใช้ `zero mcp zero_health '{}'` ผ่าน CLI แทน (ดูหัวข้อ Client ที่ไม่มี MCP runtime ด้านล่าง)
+   · **ห้าม sync/แก้ brain ด้วย file tools แทนเด็ดขาด**
 2. `~/.zero/brain/` มี `AGENTS.md` + `manifest.jsonl` → อ่าน `AGENTS.md` ก่อนเสมอ (สัญญามนุษย์-agent)
 3. MCP `zero_health` ตอบ → notes ครบ / orphans = 0 / dead links = 0 → รายงานตัวเลขให้ป๊า
 4. **Obsidian vault = `~/.zero` ทั้งโซน โดย non-brain ถูกซ่อนอัตโนมัติ** — install รัน `tools/setup-obsidian.mjs` ซ่อน mcp/share/… 2 ชั้น (userIgnoreFilters ใน graph/search + CSS snippet ใน explorer) ให้เหลือ `brain/` ก้อนเดียว · ถ้าเห็น `daimon-share`/`mcp` โผล่ใน vault explorer แปลว่าเครื่องนั้นยังไม่ได้รัน → รัน `node ~/.zero/mcp/zero-brain/tools/setup-obsidian.mjs` แล้ว reload Obsidian (Ctrl+R)
@@ -72,6 +76,7 @@ zero mcp zero_episode '{"task":"...","method":"...","outcome":"pass|fail|partial
 
 | ผิด | ถูก |
 |---|---|
+| บอกว่า "MCP ไม่ได้ผูก" จากความรู้สึก โดยไม่ได้เรียก `zero_health` จริง | probe ก่อนตัดสินเสมอ — โมเดล list tools ตัวเองไม่ได้ (ต้นเหตุที่ต้อง "setup ใหม่ทุกห้อง" ทั้งที่ผูก auto อยู่แล้ว) |
 | แก้โน้ต brain ด้วย file tools แล้วไม่ rehash | ใช้ MCP; ถ้าจำเป็นต้องแก้ตรง รัน `rehash-manifest.mjs` ทันที |
 | commit repo โดยไม่รัน smoke | `node test/smoke.mjs` 121/121 ทุกครั้งก่อน commit |
 | นับ `share/` เป็นสมอง | share = third-party runtime ซ่อนจาก Obsidian แล้ว |
