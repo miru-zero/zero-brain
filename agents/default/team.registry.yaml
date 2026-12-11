@@ -1,6 +1,6 @@
 version: 1
 system: "MIRU AGENTS SYSTEM"
-overview: "planning -> analysis -> build -> verify -> release"
+overview: "M00 sets the goal -> M01 proposes the plan -> approval -> M00 dispatches -> evidence review -> M00 decides"
 design_principles: ["modular", "traceable", "minimal overlap", "clear responsibility"]
 agents:
   - id: M01
@@ -9,8 +9,8 @@ agents:
     call_name: "M01 — Lia (ลีอา)"
     key: M01-Lia
     group: CORE
-    title: Incident/Ops Lead
-    role: Break tasks into pods; aggregate results; control execution flow
+    title: Planning & Coordination Lead
+    role: Propose tasks, dependencies, and assignees; aggregate results for M00; no direct dispatch or final acceptance
     md: ./M01-Lia.md
     yaml: ./M01-Lia.yaml
   - id: M02
