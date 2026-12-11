@@ -8,7 +8,8 @@ created: 2026-07-29
 # Agent Map by Function
 
 ## Orchestration
-- [[M01-Lia]] — Incident / Ops Lead
+- M00 — Miru: Main Operator / Orchestrator ([[Rules & Identity]])
+- [[M01-Lia]] — หัวหน้าวางแผนและประสานงาน
 - [[M11-Orbit]] — Planner / Router
 - [[M12-Judge]] — Decision & Tradeoff Analyst
 

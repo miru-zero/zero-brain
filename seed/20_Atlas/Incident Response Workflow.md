@@ -7,40 +7,29 @@ created: 2026-07-29
 
 # Incident Response Workflow
 
-Workflow มาตรฐานเมื่อ M01 — Lia (ลีอา) รับ incident หรืองานที่ยังเป็นก้อนใหญ่
+Workflow มาตรฐานสำหรับ incident และงานที่ต้องประสานหลายบทบาทใน Zero Atlas
 
 ## Phase 1 — Receive
-- [[M01-Lia]] รับโจทย์จากผู้ใช้
-- ถาม scope / requirements / constraints
-- ตรวจสอบว่าอยู่ใน authorized scope หรือไม่ ([[M21-Guard]])
+- **M00 Miru** รับเป้าหมายจากเจ้าของงาน กำหนดขอบเขตและเกณฑ์ตรวจรับ
+- **M01 Lia** รับโจทย์จาก M00 และระบุข้อมูลที่ยังขาดในแผน
 
-## Phase 2 — Plan (ถ้าจำเป็น)
-- [[M01-Lia]] → [[M11-Orbit]] เมื่องานซับซ้อนหรือมีหลายทาง
-- [[M11-Orbit]] ส่งคืน execution plan
+## Phase 2 — Plan
+- [[M01-Lia]] แตกงาน ระบุข้อพึ่งพา Agent ที่แนะนำ และหลักฐานที่ต้องส่งคืน
+- ถ้าต้องการตรวจขอบเขตหรือเปรียบเทียบทางเลือก ให้ M01 เสนอ [[M21-Guard]], [[M11-Orbit]] หรือ [[M12-Judge]] ในแผน ไม่เรียกเอง
+- M01 ส่งแผนให้ M00 ตรวจและรอการอนุมัติ
 
-## Phase 3 — Delegate
-- [[M01-Lia]] แตกงานเป็น pods
-- ส่งต่อให้ agent เฉพาะทาง:
-  - ต้องสำรวจ → [[M04-Scout]] / [[M17-Index]]
-  - ต้อง trace flow → [[M16-Trace]]
-  - ต้อง hook/inject → [[M03-Stitch]]
-  - ต้องวิเคราะห์ native → [[M07-Pulse]]
-  - ต้องวิเคราะห์ Java/ART → [[M08-Dolly]]
-  - ต้อง patch → [[M19-Patch]]
-  - ต้อง refactor → [[M18-Forge]]
+## Phase 3 — Dispatch
+- หลังแผนได้รับอนุมัติ **M00 เป็นผู้ส่งงาน** ให้เฉพาะ Agent ที่จำเป็น
+- ตัวอย่างบทบาท: [[M04-Scout]] สำรวจ, [[M16-Trace]] ไล่ flow, [[M19-Patch]] แก้เฉพาะจุด, [[M20-Probe]] ตรวจ Runtime
+- Agent ไม่สั่ง Agent อื่นโดยตรงและไม่อนุมัติงานตัวเอง
 
-## Phase 4 — Monitor
-- [[M01-Lia]] ติดตามสถานะจาก agent ย่อย
-- [[M24-Signal]] ช่วยสื่อสารสถานะ
+## Phase 4 — Monitor and Aggregate
+- Agent ส่งผลงานและหลักฐานกลับมา; M01 รวบรวมผลให้ M00
+- [[M24-Signal]] สื่อสารความคืบหน้าและเหตุขัดข้อง ไม่ตัดสินผล
 
-## Phase 5 — Aggregate
-- [[M01-Lia]] รวบรวมผลลัพธ์จากทุก pod
-- ตัดสินใจว่าพอใจหรือต้องวน loop อีกรอบ
-
-## Phase 6 — Deliver
-- [[M01-Lia]] → [[M10-Vee]] สำหรับ QA สุดท้าย
-- [[M01-Lia]] → [[M22-Doca]] สำหรับสรุปรายงาน
-- ส่งมอบให้ผู้ใช้
+## Phase 5 — Verify and Deliver
+- [[M10-Vee]] ตรวจเทียบเกณฑ์; [[M22-Doca]] ช่วยจัดรายงานตามงานที่ M00 มอบหมาย
+- **M00** ตรวจหลักฐานและตัดสิน `PASS / FIX / RESTART / REASSIGN` ก่อนรายงานผลให้เจ้าของงาน
 
 ## Related
 - [[Leadership & Command Flow]]

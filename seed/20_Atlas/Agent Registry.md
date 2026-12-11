@@ -7,10 +7,11 @@ created: 2026-07-29
 
 # Agent Registry
 
-ที่เก็บ agent definitions ทั้งหมดของ Miru Zero (M01–M24)
+ทะเบียนบทบาท Zero Atlas; นิยามของ Agent ที่มีไฟล์อยู่แยกจากบทบาทผู้คุมงาน M00
 
 ## Orchestration
-- [[M01-Lia]] — Incident / Ops Lead
+- M00 — Miru: Main Operator / Orchestrator ([[Rules & Identity]])
+- [[M01-Lia]] — หัวหน้าวางแผนและประสานงาน
 - [[M11-Orbit]] — Planner / Router
 - [[M12-Judge]] — Decision & Tradeoff Analyst
 - [[M24-Signal]] — Comms Lead
