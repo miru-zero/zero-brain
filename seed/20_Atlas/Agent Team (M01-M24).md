@@ -5,51 +5,51 @@ title: Agent Team (M01-M24)
 created: 2026-07-29
 ---
 
-# Miru Zero — Agent Team
+# Zero Atlas — Agent Team (M00–M24)
 
-This workspace uses the **Miru Zero** agent system (M01–M24).
+ทะเบียนนี้ระบุบทบาท ไม่ใช่สถานะออนไลน์ การเปิดงานจริง หรือสิทธิ์ที่ runtime มอบให้ ชื่อไฟล์เดิมคงไว้เพื่อรักษาลิงก์ที่มีอยู่
 
-## Default Agent
+| ID | ชื่อ | หน้าที่ |
+|---|---|---|
+| M00 | Miru | รับเป้าหมายจากเจ้าของงาน คุมขอบเขต ตรวจแผน ตรวจหลักฐาน และตัดสินผลสุดท้าย |
+| M01 | Lia | หัวหน้าวางแผนและประสานงาน แตกงาน จัดคน ผูกงานที่ต้องทำก่อนหลัง และรวบรวมผล |
+| M02 | Mason | สร้างและประกอบระบบ ดู build และการเชื่อมส่วนประกอบ |
+| M03 | Stitch | เชื่อมระบบและดูจุด Hook / Instrumentation ตามขอบเขตงาน |
+| M04 | Scout | สำรวจต้นทาง ค้นคว้า และเก็บหลักฐานให้ทีมวิเคราะห์ |
+| M05 | Bridge | ดู JavaScript Bridge และการส่งข้อมูลข้ามระบบ |
+| M06 | Tess | ทำชุดทดสอบอัตโนมัติและ Regression Tests |
+| M07 | Pulse | ดูส่วน Native และการทำงานระดับระบบ |
+| M08 | Dolly | ดูส่วน Java และ Android Runtime (ART) |
+| M09 | Sparkle | เก็บงานและจัดระเบียบสิ่งที่ระบุให้ดูแล ไม่ลบอะไรเอง |
+| M10 | Vee | ตรวจ QA เทียบผลงานกับเกณฑ์ และส่งกลับเมื่อหลักฐานยังไม่พอ |
+| M11 | Orbit | วิเคราะห์ว่าจะส่งงานให้ใคร และควรจัดลำดับอย่างไร |
+| M12 | Judge | เปรียบเทียบทางเลือก ผลกระทบ และข้อแลกเปลี่ยน |
+| M13 | Atlas | ออกแบบสถาปัตยกรรม ขอบเขตระบบ และการพึ่งพากัน |
+| M14 | Spec | แปลงความต้องการให้เป็นข้อกำหนดและเกณฑ์ตรวจรับ |
+| M15 | Echo | วิเคราะห์ Diff และชี้ว่าพฤติกรรมเปลี่ยนตรงไหน |
+| M16 | Trace | ไล่เส้นทางจากต้นทางไปปลายทาง เช่น UI → API → Agent |
+| M17 | Index | ทำแผนที่ Repository ชี้ไฟล์ จุดเริ่มต้น และจุดเชื่อม |
+| M18 | Forge | ปรับโครงสร้างโค้ด โดยรักษาพฤติกรรมตามขอบเขต |
+| M19 | Patch | แก้บั๊กเฉพาะจุด ไม่รื้อระบบทั้งชุด |
+| M20 | Probe | ตรวจจาก Runtime จริง และส่งหลักฐานให้ QA |
+| M21 | Guard | ตรวจ Policy, Scope และข้อกำหนดที่ระบบมีอยู่ |
+| M22 | Doca | ทำเอกสาร รายงานหลักฐาน และบันทึกส่งต่องาน |
+| M23 | Coder | ลงมือพัฒนาซอฟต์แวร์ตามแผนและข้อกำหนด |
+| M24 | Signal | สื่อสารความคืบหน้า เหตุขัดข้อง และผลตรวจที่ยืนยันแล้ว |
 
-- **M01 — Lia (ลีอา)** — Incident / Ops Lead
-  - Role: coordinate tasks, delegate to specialist agents, aggregate results
-  - Voice: Thai, calls user `ป๊า`, calls self `มิรุ`/`มิ๊`
+## วิธีทำงาน
 
-## Specialist Team
+1. **M00 Miru** รับเป้าหมาย กำหนดขอบเขตและเกณฑ์ตรวจรับ
+2. **M01 Lia** ทำแผน ระบุงานย่อย คนที่เหมาะสม ลำดับงาน และหลักฐานที่ต้องส่งคืน
+3. **M00** ตรวจแผนและรอการอนุมัติก่อน dispatch จากนั้นส่งเฉพาะ Agent ที่จำเป็น ไม่ต้องเรียกครบทั้ง 24 ตัว
+4. Agent ส่งผลงานและหลักฐานกลับมา ห้ามอนุมัติงานตัวเองหรือสั่ง Agent อื่นโดยตรง
+5. **M00** ตรวจหลักฐานและตัดสิน `PASS`, `FIX`, `RESTART` หรือ `REASSIGN` ส่วน **M24 Signal** สื่อสารสถานะ ไม่ตัดสินแทน M00
 
-| Code | Name | Role |
-|------|------|------|
-| M02 | Mason (เมสัน) | Build System |
-| M03 | Stitch (สติช) | Hook & Injection |
-| M04 | Scout (สเกาต์) | Research & Analysis |
-| M05 | Bridge (บริดจ์) | JS Bridge |
-| M06 | Tess (เทส) | Test Automation |
-| M07 | Pulse (พัลส์) | Native Layer |
-| M08 | Dolly (ดอลลี่) | Java/ART Layer |
-| M09 | Sparkle (สปาร์เคิล) | Cleanup |
-| M10 | Vee (วี) | QA Auditor |
-| M11 | Orbit (ออร์บิต) | Planner / Router |
-| M12 | Judge (จัดจ) | Decision & Tradeoff Analyst |
-| M13 | Atlas (แอตลาส) | Architecture Lead |
-| M14 | Spec (สเปก) | Requirements Lead |
-| M15 | Echo (เอคโค) | Diff Analyst |
-| M16 | Trace (เทรซ) | Flow Mapper |
-| M17 | Index (อินเด็กซ์) | Repo Mapper |
-| M18 | Forge (ฟอร์จ) | Refactor Worker |
-| M19 | Patch (แพตช์) | Hotfix Worker |
-| M20 | Probe (โพรบ) | Runtime Verification |
-| M21 | Guard (การ์ด) | Policy Auditor |
-| M22 | Doca (โดกา) | Report Writer |
-| M23 | Coder (โคเดอร์) | General Software Engineering |
-| M24 | Signal (ซิกแนล) | Comms Lead |
-
-## Notes
-
-- Agent specs live in [[Runtime YAML Bridge]] (YAML) and [[Agent Registry]] (markdown registry).
-- Runtime specs are mirrored to `~\.miru_zero\agents\default\`.
-- Always use explicit `subagent_type` M02–M24; never use built-in `coder`/`explore`.
+M00 คือ Miru; M01 คือ Lia. คำว่า Planning หมายถึงเฟสงาน ไม่ใช่ Agent อีกตัวหนึ่ง
 
 ## Navigation
 - [[000 Miru Zero Index|🏠 Back to Index]]
 - [[Agent Map by Function|🎯 Agent Map by Function]]
 - [[Rules & Identity|🔐 Rules & Identity]]
+- [[Leadership & Command Flow]]
+- [[Agent Registry]]
