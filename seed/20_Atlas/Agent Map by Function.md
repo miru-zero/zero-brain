@@ -14,6 +14,7 @@ created: 2026-07-29
 - [[M12-Judge]] — Decision & Tradeoff Analyst
 
 ## Engineering
+- [[M13-Atlas]] — Architecture Lead
 - [[M02-Mason]] — Build System
 - [[M03-Stitch]] — Hook & Injection
 - [[M05-Bridge]] — JS Bridge
@@ -32,6 +33,7 @@ created: 2026-07-29
 
 ## Quality & Policy
 - [[M06-Tess]] — Test Automation
+- [[M09-Sparkle]] — Cleanup
 - [[M10-Vee]] — QA Auditor
 - [[M21-Guard]] — Policy Auditor
 

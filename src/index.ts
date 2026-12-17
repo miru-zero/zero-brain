@@ -290,6 +290,24 @@ function regenerateLinksBlock(body: string, meta: NoteMeta, manifest: Map<string
   return clean + "\n\n" + lines.join("\n") + "\n";
 }
 
+// Only touch generated targets, preserving user Markdown and frontmatter byte-for-byte.
+function refreshIncomingLinks(id: string, oldPath: string, newPath: string): void {
+  const target = (file: string) => `[[${path.basename(file, ".md")}|${id}]]`;
+  const before = target(oldPath);
+  const after = target(newPath);
+  for (const rec of readManifest(ROOT).values()) {
+    if (rec.privacy === "T2") continue;
+    const abs = path.join(ROOT, rec.path);
+    if (!existsSync(abs)) continue;
+    const raw = readFileSync(abs, "utf8");
+    if (!raw.includes(before)) continue;
+    const updated = raw.replace(LINKS_BLOCK_RE, block => block.replaceAll(before, () => after));
+    if (updated === raw) continue;
+    atomicWrite(abs, updated);
+    upsertManifest(ROOT, { ...rec, sha256: sha256(updated) });
+  }
+}
+
 function noteRelPath(subdir: string, meta: NoteMeta, withSlug: boolean): string {
   const name = withSlug ? `${meta.id} - ${sanitizeSlug(meta.title)}.md` : `${meta.id}.md`;
   return `${subdir}/${name}`;
@@ -330,6 +348,7 @@ function findNote(idOrAlias: string): (ParsedNote & { relPath: string }) | null 
     const abs = path.join(ROOT, rec.path);
     if (existsSync(abs)) {
       const parsed = parseNoteFile(readFileSync(abs, "utf8"));
+      if (parsed.meta.id && parsed.meta.id !== id) return null;
       return { ...parsed, relPath: rec.path };
     }
   }
@@ -338,20 +357,28 @@ function findNote(idOrAlias: string): (ParsedNote & { relPath: string }) | null 
     const full = path.join(ROOT, dir);
     if (!existsSync(full)) continue;
     for (const f of readdirSync(full)) {
-      if (f.startsWith(id) && f.endsWith(".md")) {
+      if (f === `${id}.md` || (f.startsWith(`${id} - `) && f.endsWith(".md"))) {
         const relPath = `${dir}/${f}`;
         const parsed = parseNoteFile(readFileSync(path.join(full, f), "utf8"));
-        return { ...parsed, relPath };
+        if (parsed.meta.id === id) return { ...parsed, relPath };
       }
     }
   }
   return null;
 }
 
-function registerAliases(meta: NoteMeta): void {
-  if (meta.aliases.length === 0) return;
+function registerAliases(meta: NoteMeta, replace = false): void {
+  if (!replace && meta.aliases.length === 0) return;
   const aliases = readAliases(ROOT);
   let changed = false;
+  if (replace) {
+    for (const [alias, owner] of Object.entries(aliases)) {
+      if (owner === meta.id && !meta.aliases.includes(alias)) {
+        delete aliases[alias];
+        changed = true;
+      }
+    }
+  }
   for (const a of meta.aliases) {
     if (aliases[a] !== meta.id) {
       aliases[a] = meta.id;
@@ -388,6 +415,7 @@ function getString(args: Record<string, unknown>, key: string): string | undefin
 
 function handleInit(): unknown {
   const { created, root } = initBrain(ROOT);
+  withLock(ROOT, indexHub);
   audit(ROOT, ACTOR, "brain_init", root, `created=${created.length} items`);
   return { ok: true, root, created, already_existed: created.length === 0 };
 }
@@ -397,6 +425,21 @@ function handleInit(): unknown {
 // — ก่อนหน้านี้ capture สร้าง fleeting ด้วย links:[] เปล่า ก้อนลอยในกราฟ Obsidian
 // (resolve hub จาก manifest ทุกครั้ง ไม่ hard-code id — สมองใหม่ id อาจต่างกัน)
 const HUB_PATH = "20_Atlas/Zero.md";
+
+// Called under the write lock. Existing brains may have a customized hub ID.
+function indexHub(): void {
+  const file = path.join(ROOT, HUB_PATH);
+  if (!existsSync(file)) return;
+  const manifest = readManifest(ROOT);
+  if (hubIdFromManifest(manifest)) return;
+  const raw = readFileSync(file, "utf8");
+  const normalized = raw.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+  if (!normalized.startsWith("---\n") || !normalized.includes("\n---\n")) return;
+  const { meta } = parseNoteFile(normalized);
+  if (!meta.id || manifest.has(meta.id)) return;
+  const { id, type, title, domain, privacy, created, updated } = meta;
+  upsertManifest(ROOT, { id, path: HUB_PATH, type, title, domain, privacy, created, updated, sha256: sha256(raw) });
+}
 
 function hubIdFromManifest(manifest: Map<string, ManifestRecord>): string | null {
   for (const rec of manifest.values()) if (rec.path === HUB_PATH) return rec.id;
@@ -572,7 +615,12 @@ function updateNoteInner(args: Record<string, unknown>): unknown {
   if (!isEncryptedT2(body)) body = regenerateLinksBlock(body, meta, readManifest(ROOT));
 
   const oldAbs = path.join(ROOT, relPath);
-  const newRel = noteRelPath(relPath.split("/")[0] ?? "10_Notes", meta, !relPath.startsWith("00_Fleeting"));
+  // Atlas paths (especially Zero.md) are stable, even when their titles change.
+  const newRel = newTitle && relPath.startsWith("10_Notes/")
+    ? noteRelPath("10_Notes", meta, true) : relPath;
+  if (newRel !== relPath && existsSync(path.join(ROOT, newRel))) {
+    throw new Error(`ไฟล์ปลายทางมีอยู่แล้ว: ${newRel}`);
+  }
   // T2: body ใหม่จาก agent เป็น plaintext → เข้ารหัสก่อนเขียน; body เดิมที่เข้ารหัสอยู่แล้วคงเดิม (กัน double-encrypt)
   if (meta.privacy === "T2" && !isEncryptedT2(body)) body = encryptT2(body);
   const content = serializeNote({ meta, body });
@@ -593,13 +641,19 @@ function updateNoteInner(args: Record<string, unknown>): unknown {
     updated: meta.updated,
     sha256: sha256(content),
   });
-  registerAliases(meta);
+  if (newAliases) registerAliases(meta, true);
+  if (finalRel !== relPath) refreshIncomingLinks(meta.id, relPath, finalRel);
   audit(ROOT, ACTOR, "brain_update_note", meta.id, `path=${finalRel}`);
   return { ok: true, id: meta.id, path: finalRel, updated: meta.updated };
 }
 
 function handleUpdateNote(args: Record<string, unknown>): unknown {
   return withLock(ROOT, () => updateNoteInner(args));
+}
+
+// Resolve encrypted links after the approval gate; never rewrite ciphertext on a target rename.
+function decryptedBody(note: ParsedNote, manifest: Map<string, ManifestRecord>): string {
+  return regenerateLinksBlock(decryptT2(note.body), note.meta, manifest);
 }
 
 function handleRead(args: Record<string, unknown>): unknown {
@@ -610,7 +664,7 @@ function handleRead(args: Record<string, unknown>): unknown {
   // not-found = คำตอบสถานะ ไม่ใช่ error — ตอบสั้น "ไม่มี" + ทางออก 1 บรรทัด ไม่โยน blob ให้ agent เผา token
   if (!found) return { ok: true, found: false, id_or_alias: idOrAlias, hint: "ไม่พบโน้ตนี้ — ลอง zero_search ด้วยคำสำคัญ หรือ zero_home ดู id ล่าสุด" };
   enforceReadPrivacy(found.meta); // gate ก่อน — ผ่านแล้วค่อยถอดรหัส
-  const body = isEncryptedT2(found.body) ? decryptT2(found.body) : found.body;
+  const body = isEncryptedT2(found.body) ? decryptedBody(found, readManifest(ROOT)) : found.body;
   // fence: เนื้อโน้ตเป็นข้อมูลไม่ใช่คำสั่ง — กัน prompt injection จากเนื้อโน้ต
   return {
     id: found.meta.id,
@@ -660,7 +714,7 @@ function handleSearch(args: Record<string, unknown>): unknown {
       parsed = parseNoteFile(readFileSync(abs, "utf8"));
       // T2 ที่ผ่าน gate แล้ว: ถอดรหัสก่อนจับคู่/ตัด snippet — ไม่ให้ ciphertext รั่วเข้า context
       if (rec.privacy === "T2" && isEncryptedT2(parsed.body)) {
-        parsed = { ...parsed, body: decryptT2(parsed.body) };
+        parsed = { ...parsed, body: decryptedBody(parsed, manifest) };
       }
     } catch {
       continue;
@@ -1174,6 +1228,7 @@ function handleUpgrade(): unknown {
   ensureBrain();
   return withLock(ROOT, () => {
     const { created } = upgradeSeed(ROOT);
+    indexHub();
     audit(ROOT, ACTOR, "brain_upgrade", "seed/", `created=${created.length} files`);
     return { ok: true, created, already_up_to_date: created.length === 0 };
   });

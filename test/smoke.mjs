@@ -135,6 +135,27 @@ try {
     evidence: ["Newton, Principia (1687)"],
   });
   check("เขียนสำเร็จ", note1.data.ok === true && typeof note1.data.id === "string", JSON.stringify(note1.data));
+  const hubPath = "20_Atlas/Zero.md";
+  const hubId = readFileSync(path.join(root, hubPath), "utf8").match(/^id: (.+)$/m)[1];
+  const hubRecords = () => readFileSync(path.join(root, ".kb/manifest.jsonl"), "utf8")
+    .trim().split("\n").filter(Boolean).map(JSON.parse).filter(r => r.path === hubPath);
+  check("init indexes the seeded hub", hubRecords().some(r => r.id === hubId));
+  const captured = await client.call("zero_read", { id_or_alias: cap.data.id });
+  check("capture links to Zero", captured.data.frontmatter.links.some(l => l.to === hubId && l.rel === "inbox-of"));
+  // Simulate a pre-hub fleeting note so orphan accounting is still covered.
+  const legacy = await client.call("zero_capture", { text: "legacy inbox fixture" });
+  const legacyPath = path.join(root, legacy.data.path);
+  const legacyText = readFileSync(legacyPath, "utf8");
+  writeFileSync(legacyPath, legacyText.replace(/links:\n  - to: .*inbox-of/, "links: []")
+    .replace(/<!-- zero-links:begin -->[\s\S]*?<!-- zero-links:end -->/, ""));
+  const partialId = note1.data.id.slice(0, -1);
+  const firstPath = path.join(root, note1.data.path);
+  const beforePartial = readFileSync(firstPath, "utf8");
+  const partialUpdate = await client.call("zero_update_note", { id: partialId, body: "wrong target" });
+  const partialLink = await client.call("zero_link", { from_id: cap.data.id, to_id: partialId });
+  check("reject truncated update ID", partialUpdate.isError);
+  check("reject truncated link ID", partialLink.isError);
+  check("partial IDs leave note bytes unchanged", readFileSync(firstPath, "utf8") === beforePartial);
   const notesFiles = readdirSync(path.join(root, "10_Notes")).filter((f) => f.endsWith(".md"));
   check("ไฟล์อยู่ใน 10_Notes รูปแบบ <id> - <slug>.md",
     notesFiles.some((f) => f.startsWith(`${note1.data.id} - `) && f.endsWith(".md")),
@@ -188,7 +209,7 @@ try {
     Array.isArray(health.data.orphans) && Array.isArray(health.data.dead_links) && typeof health.data.notes === "number",
     JSON.stringify(health.data));
   check("fleeting ที่ยังไม่ลิงก์ไม่นับ orphan (นับแยกใน orphans_fleeting)",
-    !health.data.orphans?.includes(cap.data.id) && (health.data.orphans_fleeting ?? 0) >= 1,
+    !health.data.orphans?.includes(legacy.data.id) && (health.data.orphans_fleeting ?? 0) >= 1,
     JSON.stringify({ orphans: health.data.orphans, orphans_fleeting: health.data.orphans_fleeting }));
   check("health.json ถูกเขียน", existsSync(path.join(root, ".kb/health.json")) &&
     JSON.parse(readFileSync(path.join(root, ".kb/health.json"), "utf8")).notes === health.data.notes);
@@ -299,7 +320,7 @@ try {
   check("link ซ้ำถูก dedup (deduped=true)", link2.data.deduped === true, JSON.stringify(link2.data));
   check("links.jsonl ไม่โตเมื่อซ้ำ", after === before, `before=${before} after=${after}`);
   const health4 = await client.call("zero_health", {});
-  check("orphans ไม่นับ fleeting ที่ยังไม่ลิงก์", !(health4.data.orphans ?? []).includes(cap.data.id),
+  check("orphans ไม่นับ fleeting ที่ยังไม่ลิงก์", !(health4.data.orphans ?? []).includes(legacy.data.id),
     JSON.stringify(health4.data.orphans));
   check("orphans_fleeting นับ fleeting แยก", (health4.data.orphans_fleeting ?? 0) >= 1);
   const tmpLeft = [...readdirSync(path.join(root, "10_Notes")), ...readdirSync(path.join(root, "00_Fleeting")), ...readdirSync(path.join(root, "20_Atlas"))].filter((f) => f.includes(".tmp-"));
@@ -584,7 +605,7 @@ try {
     (readLb1.data.body ?? "").includes("[["));
   const readT1b = await client.call("zero_read", { id_or_alias: noteT1.data.id });
   check("ฝั่งปลายลิงก์ก็มี block (เชื่อมสองทิศ)", (readT1b.data.body ?? "").includes("zero-links:begin"));
-  // (c) write_note ไม่ส่ง links → warning คำว่า "ลอย" + ไม่มี block
+  // (c) write_note ไม่ส่ง links → auto-link ไปยัง Zero Hub
   const noLink = await client.call("zero_write_note", {
     title: "Floating note warning probe",
     body: "โน้ตไม่มีลิงก์",
@@ -593,7 +614,7 @@ try {
   });
   check("write ไม่มี links เตือนคำว่า ลอย", (noLink.data.warnings ?? []).some((w) => w.includes("ลอย")),
     JSON.stringify(noLink.data.warnings));
-  check("โน้ตไม่มี links ไม่สร้าง block", !readFileSync(path.join(root, noLink.data.path), "utf8").includes("zero-links:begin"));
+  check("write auto-links to Zero", readFileSync(path.join(root, noLink.data.path), "utf8").includes(`[[Zero|${hubId}]]`));
   // (d) update_note no-op → block ยังอันเดียว (idempotent) + เนื้อเดิมไม่หาย
   await client.call("zero_update_note", { id: lb1.data.id });
   const lb1Body2 = readFileSync(path.join(root, lb1.data.path), "utf8");
@@ -712,6 +733,54 @@ try {
   check("zero_goals เห็น goal", (gList.data.goals ?? []).some((g) => g.id === goalId));
   const srX = await client.call("zero_should_run", { goal: "20990101-000000-zzzz" });
   check("goal ไม่มีจริง → should_run true + found:false", srX.data.should_run === true && srX.data.found === false);
+  console.log("27) alias replacement, rename and Atlas contracts");
+  const target = await client.call("zero_write_note", {
+    type: "atomic", title: "Before rename", body: "target", aliases: ["retired-alias"], evidence: ["test"],
+  });
+  const source = await client.call("zero_write_note", {
+    type: "atomic", title: "Incoming link", body: "preserve me", evidence: ["test"], links: [target.data.id],
+  });
+  const linkedSecret = await client.call("zero_write_note", {
+    type: "atomic", title: "Private source", body: "private fixture", privacy: "T2",
+    evidence: ["test"], links: [target.data.id],
+  });
+  const encryptedFile = path.join(root, linkedSecret.data.path);
+  const beforeRename = readFileSync(encryptedFile, "utf8");
+  const renamed = await client.call("zero_update_note", {
+    id: target.data.id, title: "After rename", aliases: ["replacement-alias"],
+  });
+  check("rename changes slug", renamed.data.path?.endsWith(" - after-rename.md"));
+  const incoming = readFileSync(path.join(root, source.data.path), "utf8");
+  check("incoming managed link follows rename", incoming.includes("preserve me") &&
+    incoming.includes(`[[${target.data.id} - after-rename|`) && !incoming.includes(" - before-rename|"));
+  const readSecret = () => client.call("zero_read", { id_or_alias: linkedSecret.data.id });
+  check("rename preserves T2 approval gate", (await readSecret()).isError);
+  writeFileSync(path.join(root, ".kb/approvals", linkedSecret.data.id + ".json"),
+    JSON.stringify({ approved_by: "ป๊า", at: "2026-07-30", expires: null }));
+  check("approved T2 link follows rename", (await readSecret()).data.body?.includes(`[[${target.data.id} - after-rename|`));
+  check("T2 ciphertext unchanged", readFileSync(encryptedFile, "utf8") === beforeRename);
+  const resolve = async name => (await client.call("zero_resolve", { name })).data.id;
+  check("old alias retired", !await resolve("retired-alias"));
+  check("new alias resolves", await resolve("replacement-alias") === target.data.id);
+  await client.call("zero_update_note", { id: target.data.id, aliases: [] });
+  check("empty aliases clear mappings", !await resolve("replacement-alias") && await resolve("gravity-law") === note1.data.id);
+  await client.call("zero_init");
+  check("re-init indexes hub only once", hubRecords().length === 1);
+  // Simulate an older vault whose custom hub has not been indexed yet.
+  const customHub = readFileSync(path.join(root, hubPath), "utf8").replace(hubId, "custom-hub");
+  writeFileSync(path.join(root, hubPath), customHub);
+  const withoutHub = readFileSync(manifestFile, "utf8").trim().split("\n")
+    .filter(line => JSON.parse(line).path !== hubPath);
+  writeFileSync(manifestFile, withoutHub.join("\n") + "\n");
+  const upgradeHub = await client.call("zero_upgrade");
+  check("upgrade indexes local hub ID without rewriting it", upgradeHub.data.ok &&
+    hubRecords()[0]?.id === "custom-hub" && readFileSync(path.join(root, hubPath), "utf8") === customHub);
+  const coder = readFileSync(path.join(here, "../agents/default/M23-Coder.md"), "utf8");
+  check("M23 accepts assignments only from M00", /task assignment จาก M00 เท่านั้น/.test(coder) &&
+    !/task assignment จาก (Lia|Forge)/.test(coder));
+  const map = readFileSync(path.join(root, "20_Atlas/Agent Map by Function.md"), "utf8").split("## เครื่องมือ")[0];
+  check("function map covers every role once", Array.from({ length: 25 }, (_, i) =>
+    "M" + String(i).padStart(2, "0")).every(id => map.split(id).length === 2));
 } catch (err) {
   failed++;
   console.error("FATAL:", err);
@@ -725,5 +794,5 @@ if (failed > 0) {
   console.error(`SMOKE TEST FAILED (${failed} ข้อ)`);
   process.exit(1);
 }
-console.log("SMOKE TEST PASSED (ครบ 26 ข้อ)");
+console.log("SMOKE TEST PASSED (ครบ 27 หมวด)");
 process.exit(0);

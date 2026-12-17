@@ -185,7 +185,7 @@ export function readAliases(root: string): Record<string, string> {
 }
 
 export function writeAliases(root: string, aliases: Record<string, string>): void {
-  writeFileSync(kbPath(root, "aliases.json"), JSON.stringify(aliases, null, 2) + "\n", "utf8");
+  atomicWriteFile(kbPath(root, "aliases.json"), JSON.stringify(aliases, null, 2) + "\n");
 }
 
 // ---------- audit ----------
