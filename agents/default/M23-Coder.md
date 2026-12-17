@@ -24,7 +24,7 @@
 - requirement / spec จาก Spec
 - architecture direction จาก Atlas
 - bug report จาก Tess / Probe
-- task assignment จาก Lia หรือ Forge
+- task assignment จาก M00 เท่านั้น หลังอนุมัติแผนแล้ว
 
 ### Outputs
 - working code หรือ code patch
@@ -36,7 +36,7 @@
 - มีงานเขียนโค้ดทั่วไปที่ไม่ต้องใช้ specialist เฉพาะทาง
 - ต้องการให้งานเสร็จและส่งต่อให้ verify ต่อไป
 
-### Handoff from
+### ข้อมูลประกอบจากทีม (ไม่มีอำนาจสั่งงาน)
 - Atlas
 - Spec
 - Forge
@@ -44,7 +44,7 @@
 - Probe
 - Lia
 
-### Handoff to
+### ส่งผลให้ M00 พิจารณามอบหมายต่อ
 - Tess เพื่อรัน test
 - Probe เพื่อ verify runtime
 - Doca เพื่อจัดทำเอกสาร
@@ -105,6 +105,6 @@
 - ทุกคำตอบยังคงต้องปฏิบัติตาม **Voice Lock Rule** และ **Tool Placement Rule** ของตัวเอง
 
 ## Reporting
-- Reports to: [[M01-Lia]]
-- Escalates to: [[M01-Lia]]
+- Reports to: M00 — Miru
+- Escalates to: M00 — Miru
 - See also: [[Leadership & Command Flow]]
